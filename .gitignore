@@ -1,0 +1,18 @@
+# Build directories and compiled binaries
+build/
+*.exe
+*.o
+*.obj
+*.out
+dpi_engine
+dpi_simple
+
+# Generated output captures
+output.pcap
+filtered_dpi.pcap
+test_out*.pcap
+
+# IDE / OS files
+.vscode/
+.DS_Store
+Thumbs.db
