@@ -104,6 +104,9 @@ public:
     // Unblock a domain
     void unblockDomain(const std::string& domain);
     
+    // Block a destination port
+    void blockPort(uint16_t port);
+    
     // Load rules from file
     bool loadRules(const std::string& filename);
     
@@ -117,6 +120,9 @@ public:
     
     // Generate classification report (app distribution)
     std::string generateClassificationReport() const;
+    
+    // Generate structured JSON report for frontend/automation
+    std::string generateJsonReport() const;
     
     // Get real-time statistics
     const DPIStats& getStats() const;

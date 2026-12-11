@@ -921,6 +921,17 @@ python3 generate_test_pcap.py
 # Creates test_dpi.pcap with sample traffic
 ```
 
+### Web Dashboard (Frontend)
+
+You can also run the interactive web dashboard powered by Flask and the compiled `dpi_engine` / `packet_analyzer` binaries:
+
+```bash
+pip install -r requirements.txt
+python app.py
+```
+
+Then open **http://127.0.0.1:5000** in your browser to upload `.pcap` files (or use `test_dpi.pcap`), configure IP/app/domain/port blocking rules, inspect charts, flows, and decoded packets, and download the filtered `.pcap`.
+
 ---
 
 ## 11. Understanding the Output

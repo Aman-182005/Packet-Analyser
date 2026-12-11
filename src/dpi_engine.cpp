@@ -1,4 +1,6 @@
 #include "dpi_engine.h"
+#include <algorithm>
+#include <cstdio>
 #include <iostream>
 #include <sstream>
 #include <iomanip>
@@ -393,6 +395,12 @@ void DPIEngine::unblockDomain(const std::string& domain) {
     }
 }
 
+void DPIEngine::blockPort(uint16_t port) {
+    if (rule_manager_) {
+        rule_manager_->blockPort(port);
+    }
+}
+
 bool DPIEngine::loadRules(const std::string& filename) {
     if (rule_manager_) {
         return rule_manager_->loadRules(filename);
@@ -472,6 +480,179 @@ std::string DPIEngine::generateClassificationReport() const {
         return fp_manager_->generateClassificationReport();
     }
     return "";
+}
+
+std::string DPIEngine::generateJsonReport() const {
+    auto jsonEscape = [](const std::string& s) {
+        std::string out;
+        out.reserve(s.size() + 8);
+        for (unsigned char c : s) {
+            switch (c) {
+                case '"':  out += "\\\""; break;
+                case '\\': out += "\\\\"; break;
+                case '\b': out += "\\b"; break;
+                case '\f': out += "\\f"; break;
+                case '\n': out += "\\n"; break;
+                case '\r': out += "\\r"; break;
+                case '\t': out += "\\t"; break;
+                default:
+                    if (c < 0x20) {
+                        char buf[7];
+                        snprintf(buf, sizeof(buf), "\\u%04x", c);
+                        out += buf;
+                    } else {
+                        out += static_cast<char>(c);
+                    }
+            }
+        }
+        return out;
+    };
+
+    auto formatIP = [](uint32_t ip) {
+        std::ostringstream s;
+        s << ((ip >> 0) & 0xFF) << "."
+          << ((ip >> 8) & 0xFF) << "."
+          << ((ip >> 16) & 0xFF) << "."
+          << ((ip >> 24) & 0xFF);
+        return s.str();
+    };
+
+    std::ostringstream ss;
+    uint64_t total_pkts = stats_.total_packets.load();
+    uint64_t dropped_pkts = stats_.dropped_packets.load();
+    double drop_rate = total_pkts > 0 ? (100.0 * dropped_pkts / total_pkts) : 0.0;
+
+    ss << "{\n";
+    ss << "  \"stats\": {\n";
+    ss << "    \"total_packets\": " << total_pkts << ",\n";
+    ss << "    \"total_bytes\": " << stats_.total_bytes.load() << ",\n";
+    ss << "    \"tcp_packets\": " << stats_.tcp_packets.load() << ",\n";
+    ss << "    \"udp_packets\": " << stats_.udp_packets.load() << ",\n";
+    ss << "    \"forwarded_packets\": " << stats_.forwarded_packets.load() << ",\n";
+    ss << "    \"dropped_packets\": " << dropped_pkts << ",\n";
+    ss << "    \"drop_rate\": " << std::fixed << std::setprecision(2) << drop_rate << "\n";
+    ss << "  },\n";
+
+    // Thread stats
+    ss << "  \"threads\": {\n";
+    ss << "    \"load_balancers\": [";
+    if (lb_manager_) {
+        for (int i = 0; i < lb_manager_->getNumLBs(); i++) {
+            auto lb_stats = lb_manager_->getLB(i).getStats();
+            if (i > 0) ss << ", ";
+            ss << "{\"id\": " << i
+               << ", \"received\": " << lb_stats.packets_received
+               << ", \"dispatched\": " << lb_stats.packets_dispatched << "}";
+        }
+    }
+    ss << "],\n";
+    ss << "    \"fast_paths\": [";
+    if (fp_manager_) {
+        for (int i = 0; i < fp_manager_->getNumFPs(); i++) {
+            auto fp_stats = fp_manager_->getFP(i).getStats();
+            if (i > 0) ss << ", ";
+            ss << "{\"id\": " << i
+               << ", \"processed\": " << fp_stats.packets_processed
+               << ", \"forwarded\": " << fp_stats.packets_forwarded
+               << ", \"dropped\": " << fp_stats.packets_dropped
+               << ", \"connections\": " << fp_stats.connections_tracked
+               << ", \"sni_extractions\": " << fp_stats.sni_extractions << "}";
+        }
+    }
+    ss << "]\n";
+    ss << "  },\n";
+
+    // Collect flows, apps, and domains from all FPs
+    struct AppAgg { uint64_t connections = 0; uint64_t packets = 0; uint64_t bytes = 0; uint64_t blocked = 0; };
+    struct DomainAgg { AppType app = AppType::UNKNOWN; uint64_t connections = 0; uint64_t packets = 0; bool blocked = false; };
+    std::unordered_map<AppType, AppAgg> app_map;
+    std::unordered_map<std::string, DomainAgg> domain_map;
+    std::vector<Connection> all_conns;
+
+    if (fp_manager_) {
+        for (int i = 0; i < fp_manager_->getNumFPs(); i++) {
+            fp_manager_->getFP(i).getConnectionTracker().forEach([&](const Connection& conn) {
+                all_conns.push_back(conn);
+                auto& a = app_map[conn.app_type];
+                a.connections++;
+                a.packets += conn.packets_out + conn.packets_in;
+                a.bytes += conn.bytes_out + conn.bytes_in;
+                if (conn.state == ConnectionState::BLOCKED) a.blocked++;
+
+                if (!conn.sni.empty()) {
+                    auto& d = domain_map[conn.sni];
+                    d.app = conn.app_type;
+                    d.connections++;
+                    d.packets += conn.packets_out + conn.packets_in;
+                    if (conn.state == ConnectionState::BLOCKED) d.blocked = true;
+                }
+            });
+        }
+    }
+
+    // Apps array
+    std::vector<std::pair<AppType, AppAgg>> apps_vec(app_map.begin(), app_map.end());
+    std::sort(apps_vec.begin(), apps_vec.end(),
+              [](const auto& x, const auto& y) { return x.second.packets > y.second.packets; });
+    ss << "  \"applications\": [\n";
+    for (size_t i = 0; i < apps_vec.size(); i++) {
+        const auto& [app, agg] = apps_vec[i];
+        ss << "    {\"app\": \"" << jsonEscape(appTypeToString(app)) << "\""
+           << ", \"connections\": " << agg.connections
+           << ", \"packets\": " << agg.packets
+           << ", \"bytes\": " << agg.bytes
+           << ", \"blocked_connections\": " << agg.blocked << "}";
+        if (i + 1 < apps_vec.size()) ss << ",";
+        ss << "\n";
+    }
+    ss << "  ],\n";
+
+    // Domains array
+    std::vector<std::pair<std::string, DomainAgg>> doms_vec(domain_map.begin(), domain_map.end());
+    std::sort(doms_vec.begin(), doms_vec.end(),
+              [](const auto& x, const auto& y) { return x.second.packets > y.second.packets; });
+    ss << "  \"domains\": [\n";
+    for (size_t i = 0; i < doms_vec.size(); i++) {
+        const auto& [dom, agg] = doms_vec[i];
+        ss << "    {\"domain\": \"" << jsonEscape(dom) << "\""
+           << ", \"app\": \"" << jsonEscape(appTypeToString(agg.app)) << "\""
+           << ", \"connections\": " << agg.connections
+           << ", \"packets\": " << agg.packets
+           << ", \"blocked\": " << (agg.blocked ? "true" : "false") << "}";
+        if (i + 1 < doms_vec.size()) ss << ",";
+        ss << "\n";
+    }
+    ss << "  ],\n";
+
+    // Flows array
+    ss << "  \"flows\": [\n";
+    for (size_t i = 0; i < all_conns.size(); i++) {
+        const auto& c = all_conns[i];
+        std::string state_str = "NEW";
+        switch (c.state) {
+            case ConnectionState::NEW:         state_str = "NEW"; break;
+            case ConnectionState::ESTABLISHED: state_str = "ESTABLISHED"; break;
+            case ConnectionState::CLASSIFIED:  state_str = "CLASSIFIED"; break;
+            case ConnectionState::BLOCKED:     state_str = "BLOCKED"; break;
+            case ConnectionState::CLOSED:      state_str = "CLOSED"; break;
+        }
+        ss << "    {\"src_ip\": \"" << formatIP(c.tuple.src_ip) << "\""
+           << ", \"dst_ip\": \"" << formatIP(c.tuple.dst_ip) << "\""
+           << ", \"src_port\": " << c.tuple.src_port
+           << ", \"dst_port\": " << c.tuple.dst_port
+           << ", \"protocol\": \"" << (c.tuple.protocol == 6 ? "TCP" : c.tuple.protocol == 17 ? "UDP" : "OTHER") << "\""
+           << ", \"app\": \"" << jsonEscape(appTypeToString(c.app_type)) << "\""
+           << ", \"sni\": \"" << jsonEscape(c.sni) << "\""
+           << ", \"packets\": " << (c.packets_out + c.packets_in)
+           << ", \"bytes\": " << (c.bytes_out + c.bytes_in)
+           << ", \"state\": \"" << state_str << "\""
+           << ", \"blocked\": " << (c.state == ConnectionState::BLOCKED ? "true" : "false") << "}";
+        if (i + 1 < all_conns.size()) ss << ",";
+        ss << "\n";
+    }
+    ss << "  ]\n";
+    ss << "}\n";
+    return ss.str();
 }
 
 const DPIStats& DPIEngine::getStats() const {

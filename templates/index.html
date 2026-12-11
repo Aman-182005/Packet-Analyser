@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DPI Engine — Deep Packet Inspection Dashboard</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+            <path d="M2 17l10 5 10-5"/>
+            <path d="M2 12l10 5 10-5"/>
+          </svg>
+        </div>
+        <div>
+          <h1>DPI Engine</h1>
+          <span class="subtitle">Multi-Threaded Deep Packet Inspection &amp; Traffic Filtering</span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <div id="engineStatusBadge" class="status-pill status-checking">Checking engine...</div>
+        <a id="downloadBtn" href="#" class="btn btn-secondary hidden" download>
+          Download Filtered PCAP
+        </a>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- Sidebar Controls -->
+      <aside class="sidebar">
+        <section class="panel">
+          <div class="panel-title">1. Traffic Capture (.pcap)</div>
+          <div class="source-toggle">
+            <button type="button" class="toggle-btn active" data-source="sample">Sample PCAP</button>
+            <button type="button" class="toggle-btn" data-source="upload">Upload PCAP</button>
+          </div>
+
+          <div id="samplePanel" class="source-box">
+            <div class="sample-meta">
+              <span class="mono" id="sampleName">test_dpi.pcap</span>
+              <span class="muted" id="sampleSize">—</span>
+            </div>
+            <button type="button" id="regenSampleBtn" class="btn btn-ghost btn-sm">
+              Regenerate Sample PCAP
+            </button>
+          </div>
+
+          <div id="uploadPanel" class="source-box hidden">
+            <label class="dropzone" id="dropzone" for="pcapFileInput">
+              <input type="file" id="pcapFileInput" accept=".pcap" hidden />
+              <span class="dropzone-title" id="uploadFileName">Drop a .pcap file here or click to browse</span>
+              <span class="dropzone-hint">Standard libpcap (.pcap) up to 64 MB</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-title">2. Blocking Rules</div>
+
+          <div class="field-group">
+            <label class="field-label">Applications (SNI / Host)</label>
+            <div class="app-chips" id="appChips">
+              {% for app_name in apps %}
+                {% if app_name not in ['HTTP', 'HTTPS', 'DNS'] %}
+                <button type="button" class="chip-toggle" data-app="{{ app_name }}">{{ app_name }}</button>
+                {% endif %}
+              {% endfor %}
+            </div>
+          </div>
+
+          <div class="field-group">
+            <div class="label-row">
+              <label class="field-label" for="ipInput">Source IPs</label>
+              <button type="button" class="preset-link" id="presetIpBtn">+ 192.168.1.50</button>
+            </div>
+            <div class="tag-input-row">
+              <input type="text" id="ipInput" placeholder="e.g. 192.168.1.50" />
+              <button type="button" class="btn btn-ghost btn-sm" id="addIpBtn">Add</button>
+            </div>
+            <div class="tag-list" id="ipTags"></div>
+          </div>
+
+          <div class="field-group">
+            <div class="label-row">
+              <label class="field-label" for="domainInput">Domains / Wildcards</label>
+              <button type="button" class="preset-link" id="presetDomainBtn">+ *.facebook.com</button>
+            </div>
+            <div class="tag-input-row">
+              <input type="text" id="domainInput" placeholder="e.g. *.tiktok.com" />
+              <button type="button" class="btn btn-ghost btn-sm" id="addDomainBtn">Add</button>
+            </div>
+            <div class="tag-list" id="domainTags"></div>
+          </div>
+
+          <div class="field-group">
+            <div class="label-row">
+              <label class="field-label" for="portInput">Destination Ports</label>
+              <button type="button" class="preset-link" id="presetPortBtn">+ 80</button>
+            </div>
+            <div class="tag-input-row">
+              <input type="number" id="portInput" min="1" max="65535" placeholder="e.g. 80 or 443" />
+              <button type="button" class="btn btn-ghost btn-sm" id="addPortBtn">Add</button>
+            </div>
+            <div class="tag-list" id="portTags"></div>
+          </div>
+
+          <button type="button" id="clearRulesBtn" class="btn btn-ghost btn-sm full-width">Clear All Rules</button>
+        </section>
+
+        <section class="panel">
+          <div class="panel-title">3. Thread Pipeline</div>
+          <div class="thread-grid">
+            <label class="number-field">
+              <span>Load Balancers</span>
+              <input type="number" id="lbsInput" min="1" max="8" value="2" />
+            </label>
+            <label class="number-field">
+              <span>FPs per LB</span>
+              <input type="number" id="fpsInput" min="1" max="8" value="2" />
+            </label>
+          </div>
+          <div class="muted small-note" id="threadSummary">Total worker pipeline: 2 LBs &rarr; 4 Fast Paths</div>
+        </section>
+
+        <button type="button" id="runBtn" class="btn btn-primary full-width">
+          Run Deep Packet Inspection
+        </button>
+        <div id="errorBanner" class="error-banner hidden"></div>
+      </aside>
+
+      <!-- Main Results Area -->
+      <main class="main-content">
+        <!-- Empty State -->
+        <div id="emptyState" class="empty-state">
+          <div class="empty-card">
+            <h2>Inspect Network Traffic in Real Time</h2>
+            <p>
+              Select <strong>test_dpi.pcap</strong> or upload your own Wireshark <code>.pcap</code> capture,
+              choose any IP, App, Domain, or Port blocking rules, and click
+              <strong>Run Deep Packet Inspection</strong>.
+            </p>
+            <div class="empty-highlights">
+              <div><strong>TLS SNI &amp; HTTP</strong><span>Extracts domains from Client Hello &amp; Host headers</span></div>
+              <div><strong>LB &rarr; FP Pipeline</strong><span>Consistent 5-tuple hashing across worker threads</span></div>
+              <div><strong>Filtered PCAP</strong><span>Exports allowed traffic ready for Wireshark</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Dashboard Content -->
+        <div id="resultsContainer" class="hidden">
+          <!-- KPI Row -->
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <span class="kpi-label">Total Packets</span>
+              <strong class="kpi-value" id="kpiTotal">0</strong>
+              <span class="kpi-sub" id="kpiTransport">0 TCP / 0 UDP</span>
+            </div>
+            <div class="kpi-card kpi-good">
+              <span class="kpi-label">Forwarded</span>
+              <strong class="kpi-value" id="kpiForwarded">0</strong>
+              <span class="kpi-sub" id="kpiBytes">0 B processed</span>
+            </div>
+            <div class="kpi-card kpi-danger">
+              <span class="kpi-label">Dropped / Blocked</span>
+              <strong class="kpi-value" id="kpiDropped">0</strong>
+              <span class="kpi-sub" id="kpiDropRate">0.00% drop rate</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Active Flows</span>
+              <strong class="kpi-value" id="kpiFlows">0</strong>
+              <span class="kpi-sub" id="kpiDomainsCount">0 domains detected</span>
+            </div>
+          </div>
+
+          <!-- Tabs -->
+          <div class="tabs-bar">
+            <button type="button" class="tab-btn active" data-tab="overview">Overview &amp; Domains</button>
+            <button type="button" class="tab-btn" data-tab="flows">Flows (5-Tuple)</button>
+            <button type="button" class="tab-btn" data-tab="packets">Packet Inspector</button>
+            <button type="button" class="tab-btn" data-tab="console">Engine Console</button>
+          </div>
+
+          <!-- Tab 1: Overview -->
+          <section class="tab-panel active" id="tab-overview">
+            <div class="charts-grid">
+              <div class="card">
+                <div class="card-header">
+                  <h3>Application Breakdown</h3>
+                  <span class="muted">Packets by classified application</span>
+                </div>
+                <div id="appBarsContainer" class="bar-chart"></div>
+              </div>
+
+              <div class="card">
+                <div class="card-header">
+                  <h3>Traffic &amp; Thread Pipeline</h3>
+                  <span class="muted">Action split &amp; worker load</span>
+                </div>
+                <div class="donut-row">
+                  <svg id="donutChart" width="136" height="136" viewBox="0 0 136 136"></svg>
+                  <div class="donut-legend" id="donutLegend"></div>
+                </div>
+                <div class="thread-bars" id="threadBars"></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Detected Domains &amp; SNIs</h3>
+                <span class="muted">Extracted from TLS Client Hello, HTTP Host, and DNS</span>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Domain / SNI</th>
+                      <th>Application</th>
+                      <th>Flows</th>
+                      <th>Packets</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="domainsTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- Tab 2: Flows -->
+          <section class="tab-panel" id="tab-flows">
+            <div class="card">
+              <div class="card-header toolbar">
+                <div>
+                  <h3>Tracked Connections (5-Tuple)</h3>
+                  <span class="muted" id="flowCountLabel">0 flows</span>
+                </div>
+                <div class="filter-controls">
+                  <input type="text" id="flowSearchInput" placeholder="Filter by IP, SNI, app, port..." />
+                  <select id="flowStatusFilter">
+                    <option value="all">All Statuses</option>
+                    <option value="blocked">Blocked Only</option>
+                    <option value="forwarded">Forwarded Only</option>
+                  </select>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Source</th>
+                      <th>Destination</th>
+                      <th>Proto</th>
+                      <th>Application</th>
+                      <th>SNI / Host</th>
+                      <th>Packets</th>
+                      <th>Bytes</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="flowsTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- Tab 3: Packet Inspector -->
+          <section class="tab-panel" id="tab-packets">
+            <div class="card">
+              <div class="card-header toolbar">
+                <div>
+                  <h3>Decoded Packet Inspector</h3>
+                  <span class="muted" id="packetCountLabel">Showing up to first 250 packets</span>
+                </div>
+                <div class="filter-controls">
+                  <input type="text" id="packetSearchInput" placeholder="Filter IP, protocol, flags, hex..." />
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Timestamp</th>
+                      <th>Source</th>
+                      <th>Destination</th>
+                      <th>Proto</th>
+                      <th>Flags</th>
+                      <th>Payload</th>
+                    </tr>
+                  </thead>
+                  <tbody id="packetsTableBody"></tbody>
+                </table>
+              </div>
+              <div id="packetDetailDrawer" class="packet-drawer hidden"></div>
+            </div>
+          </section>
+
+          <!-- Tab 4: Console -->
+          <section class="tab-panel" id="tab-console">
+            <div class="card">
+              <div class="card-header">
+                <h3>Executed CLI Command</h3>
+              </div>
+              <pre class="console-cmd" id="consoleCommand"></pre>
+              <div class="card-header" style="margin-top: 16px;">
+                <h3>DPI Engine Output</h3>
+              </div>
+              <pre class="console-log" id="consoleStdout"></pre>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

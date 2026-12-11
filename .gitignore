@@ -7,10 +7,17 @@ build/
 dpi_engine
 dpi_simple
 
-# Generated output captures
+# Generated output captures and web run artifacts
 output.pcap
+output_simple.pcap
 filtered_dpi.pcap
 test_out*.pcap
+test_report.json
+web_runs/
+
+# Python cache
+__pycache__/
+*.pyc
 
 # IDE / OS files
 .vscode/

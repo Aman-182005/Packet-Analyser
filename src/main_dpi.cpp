@@ -23,7 +23,9 @@ Options:
   --block-ip <ip>        Block packets from source IP
   --block-app <app>      Block application (e.g., YouTube, Facebook)
   --block-domain <dom>   Block domain (supports wildcards: *.facebook.com)
+  --block-port <port>    Block destination port
   --rules <file>         Load blocking rules from file
+  --json <file>          Write JSON summary report to file
   --lbs <n>              Number of load balancer threads (default: 2)
   --fps <n>              FP threads per LB (default: 2)
   --verbose              Enable verbose output
@@ -89,7 +91,9 @@ int main(int argc, char* argv[]) {
     std::vector<std::string> block_ips;
     std::vector<std::string> block_apps;
     std::vector<std::string> block_domains;
+    std::vector<uint16_t> block_ports;
     std::string rules_file;
+    std::string json_file;
     
     for (int i = 3; i < argc; i++) {
         std::string arg = argv[i];
@@ -100,8 +104,12 @@ int main(int argc, char* argv[]) {
             block_apps.push_back(argv[++i]);
         } else if (arg == "--block-domain" && i + 1 < argc) {
             block_domains.push_back(argv[++i]);
+        } else if (arg == "--block-port" && i + 1 < argc) {
+            block_ports.push_back(static_cast<uint16_t>(std::stoi(argv[++i])));
         } else if (arg == "--rules" && i + 1 < argc) {
             rules_file = argv[++i];
+        } else if (arg == "--json" && i + 1 < argc) {
+            json_file = argv[++i];
         } else if (arg == "--lbs" && i + 1 < argc) {
             config.num_load_balancers = std::stoi(argv[++i]);
         } else if (arg == "--fps" && i + 1 < argc) {
@@ -146,10 +154,24 @@ int main(int argc, char* argv[]) {
         engine.blockDomain(domain);
     }
     
+    for (uint16_t port : block_ports) {
+        engine.blockPort(port);
+    }
+    
     // Process the file
     if (!engine.processFile(input_file, output_file)) {
         std::cerr << "Failed to process file\n";
         return 1;
+    }
+    
+    if (!json_file.empty()) {
+        std::ofstream jf(json_file);
+        if (jf.is_open()) {
+            jf << engine.generateJsonReport();
+            jf.close();
+        } else {
+            std::cerr << "Warning: Could not write JSON report to: " << json_file << "\n";
+        }
     }
     
     std::cout << "\nProcessing complete!\n";
