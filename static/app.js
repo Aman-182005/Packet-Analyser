@@ -140,11 +140,23 @@
   });
 
   // Tag inputs + presets
-  function bindTagInput(inputId, btnId, list) {
+  function isValidIPv4(ip) {
+    const parts = ip.split(".");
+    if (parts.length !== 4) return false;
+    return parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
+  }
+
+  function bindTagInput(inputId, btnId, list, validator, invalidMsg) {
     const submit = () => {
       const input = el(inputId);
       const val = input.value.trim();
-      if (val && !list.includes(val)) {
+      if (!val) return;
+      if (validator && !validator(val)) {
+        showError(invalidMsg(val));
+        return;
+      }
+      showError("");
+      if (!list.includes(val)) {
         list.push(val);
         syncAllTags();
       }
@@ -159,9 +171,21 @@
     });
   }
 
-  bindTagInput("ipInput", "addIpBtn", state.ips);
+  bindTagInput(
+    "ipInput",
+    "addIpBtn",
+    state.ips,
+    isValidIPv4,
+    (v) => `Invalid IPv4 address: "${v}". Use dotted-quad format like 192.168.1.50.`
+  );
   bindTagInput("domainInput", "addDomainBtn", state.domains);
-  bindTagInput("portInput", "addPortBtn", state.ports);
+  bindTagInput(
+    "portInput",
+    "addPortBtn",
+    state.ports,
+    (v) => /^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 65535,
+    (v) => `Invalid port: "${v}". Enter a number between 1 and 65535.`
+  );
 
   el("presetIpBtn").addEventListener("click", () => {
     addUnique(state.ips, "192.168.1.50");

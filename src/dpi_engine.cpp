@@ -233,26 +233,9 @@ PacketJob DPIEngine::createPacketJob(const PacketAnalyzer::RawPacket& raw,
     job.ts_sec = raw.header.ts_sec;
     job.ts_usec = raw.header.ts_usec;
     
-    // Set five-tuple - parse IP addresses from string back to uint32
-    auto parseIP = [](const std::string& ip) -> uint32_t {
-        uint32_t result = 0;
-        int octet = 0;
-        int shift = 0;
-        for (char c : ip) {
-            if (c == '.') {
-                result |= (octet << shift);
-                shift += 8;
-                octet = 0;
-            } else if (c >= '0' && c <= '9') {
-                octet = octet * 10 + (c - '0');
-            }
-        }
-        result |= (octet << shift);
-        return result;
-    };
-    
-    job.tuple.src_ip = parseIP(parsed.src_ip);
-    job.tuple.dst_ip = parseIP(parsed.dest_ip);
+    // Set five-tuple - parse IP addresses strictly
+    parseIPv4(parsed.src_ip, job.tuple.src_ip);
+    parseIPv4(parsed.dest_ip, job.tuple.dst_ip);
     job.tuple.src_port = parsed.src_port;
     job.tuple.dst_port = parsed.dest_port;
     job.tuple.protocol = parsed.protocol;

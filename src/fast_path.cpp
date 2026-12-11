@@ -85,8 +85,8 @@ PacketAction FastPathProcessor::processPacket(PacketJob& job) {
         return PacketAction::FORWARD;
     }
     
-    // Update connection stats
-    bool is_outbound = true;  // In this model, all packets from user are outbound
+    // Update connection stats (outbound = initiator direction, inbound = reverse reply)
+    bool is_outbound = (job.tuple == conn->tuple);
     conn_tracker_.updateConnection(conn, job.data.size(), is_outbound);
     
     // Update TCP state if applicable

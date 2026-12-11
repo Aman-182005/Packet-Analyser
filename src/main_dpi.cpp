@@ -143,6 +143,11 @@ int main(int argc, char* argv[]) {
     
     // Apply command-line blocking rules
     for (const auto& ip : block_ips) {
+        uint32_t parsed_ip = 0;
+        if (!parseIPv4(ip, parsed_ip)) {
+            std::cerr << "Error: Invalid IPv4 address: " << ip << "\n";
+            return 1;
+        }
         engine.blockIP(ip);
     }
     

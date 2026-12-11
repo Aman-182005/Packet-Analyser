@@ -33,7 +33,11 @@ public:
     std::vector<std::string> blocked_domains;  // Simple substring match
     
     void blockIP(const std::string& ip) {
-        uint32_t addr = parseIP(ip);
+        uint32_t addr = 0;
+        if (!parseIPv4(ip, addr)) {
+            std::cerr << "[Rules] Invalid IPv4 address ignored: " << ip << "\n";
+            return;
+        }
         blocked_ips.insert(addr);
         std::cout << "[Rules] Blocked IP: " << ip << "\n";
     }
@@ -50,28 +54,27 @@ public:
     }
     
     void blockDomain(const std::string& domain) {
-        blocked_domains.push_back(domain);
-        std::cout << "[Rules] Blocked domain: " << domain << "\n";
+        std::string lower = toLower(domain);
+        blocked_domains.push_back(lower);
+        std::cout << "[Rules] Blocked domain: " << lower << "\n";
     }
     
     bool isBlocked(uint32_t src_ip, AppType app, const std::string& sni) const {
         if (blocked_ips.count(src_ip)) return true;
         if (blocked_apps.count(app)) return true;
+        std::string lower_sni = toLower(sni);
         for (const auto& dom : blocked_domains) {
-            if (sni.find(dom) != std::string::npos) return true;
+            if (lower_sni.find(dom) != std::string::npos) return true;
         }
         return false;
     }
     
 private:
-    static uint32_t parseIP(const std::string& ip) {
-        uint32_t result = 0;
-        int octet = 0, shift = 0;
-        for (char c : ip) {
-            if (c == '.') { result |= (octet << shift); shift += 8; octet = 0; }
-            else if (c >= '0' && c <= '9') octet = octet * 10 + (c - '0');
-        }
-        return result | (octet << shift);
+    static std::string toLower(const std::string& s) {
+        std::string out = s;
+        std::transform(out.begin(), out.end(), out.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return out;
     }
 };
 
@@ -159,24 +162,14 @@ int main(int argc, char* argv[]) {
         
         // Create five-tuple
         FiveTuple tuple;
-        auto parseIP = [](const std::string& ip) -> uint32_t {
-            uint32_t result = 0;
-            int octet = 0, shift = 0;
-            for (char c : ip) {
-                if (c == '.') { result |= (octet << shift); shift += 8; octet = 0; }
-                else if (c >= '0' && c <= '9') octet = octet * 10 + (c - '0');
-            }
-            return result | (octet << shift);
-        };
-        
-        tuple.src_ip = parseIP(parsed.src_ip);
-        tuple.dst_ip = parseIP(parsed.dest_ip);
+        parseIPv4(parsed.src_ip, tuple.src_ip);
+        parseIPv4(parsed.dest_ip, tuple.dst_ip);
         tuple.src_port = parsed.src_port;
         tuple.dst_port = parsed.dest_port;
         tuple.protocol = parsed.protocol;
         
-        // Get or create flow
-        Flow& flow = flows[tuple];
+        // Get or create flow (keyed symmetrically by canonical 5-tuple)
+        Flow& flow = flows[tuple.canonical()];
         if (flow.packets == 0) {
             flow.tuple = tuple;
         }

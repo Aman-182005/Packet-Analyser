@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import os
 import re
@@ -145,12 +146,14 @@ def index():
 
 @app.route("/api/status", methods=["GET"])
 def api_status():
+    ready = os.path.isfile(DPI_ENGINE_BIN)
     return jsonify({
-        "dpi_engine_ready": os.path.isfile(DPI_ENGINE_BIN),
+        "dpi_engine_ready": ready,
         "packet_analyzer_ready": os.path.isfile(PACKET_ANALYZER_BIN),
         "sample_pcap_ready": os.path.isfile(SAMPLE_PCAP),
         "sample_pcap_size": os.path.getsize(SAMPLE_PCAP) if os.path.isfile(SAMPLE_PCAP) else 0,
         "supported_apps": SUPPORTED_APPS,
+        "build_hint": "" if ready else "Run 'cmake -B build && cmake --build build' to compile native binaries for this OS.",
     })
 
 
@@ -158,13 +161,16 @@ def api_status():
 def api_generate_test_pcap():
     if not os.path.isfile(GENERATE_SCRIPT):
         return jsonify({"error": "generate_test_pcap.py not found"}), 404
-    proc = subprocess.run(
-        [sys.executable, GENERATE_SCRIPT],
-        cwd=BASE_DIR,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, GENERATE_SCRIPT],
+            cwd=BASE_DIR,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return jsonify({"error": "Generating test_dpi.pcap timed out."}), 504
     if proc.returncode != 0:
         return jsonify({"error": proc.stderr or proc.stdout or "Failed to generate test_dpi.pcap"}), 500
     return jsonify({
@@ -212,6 +218,20 @@ def api_analyze():
     block_domains = parse_list_field(request.form.get("block_domains"))
     block_ports = parse_list_field(request.form.get("block_ports"))
 
+    # Strict validation for user-supplied IPs and ports
+    validated_ips: List[str] = []
+    for ip in block_ips:
+        try:
+            validated_ips.append(str(ipaddress.IPv4Address(ip)))
+        except ipaddress.AddressValueError:
+            return jsonify({"error": f"Invalid IPv4 address: '{ip}'. Expected dotted quad (e.g. 192.168.1.50)."}), 400
+
+    validated_ports: List[str] = []
+    for port in block_ports:
+        if not port.isdigit() or not (1 <= int(port) <= 65535):
+            return jsonify({"error": f"Invalid TCP/UDP port: '{port}'. Must be between 1 and 65535."}), 400
+        validated_ports.append(str(int(port)))
+
     try:
         lbs = max(1, min(8, int(request.form.get("lbs", 2))))
     except ValueError:
@@ -222,23 +242,26 @@ def api_analyze():
         fps = 2
 
     cmd = [DPI_ENGINE_BIN, input_path, output_path, "--lbs", str(lbs), "--fps", str(fps), "--json", json_path]
-    for ip in block_ips:
+    for ip in validated_ips:
         cmd.extend(["--block-ip", ip])
     for app_name in block_apps:
         cmd.extend(["--block-app", app_name])
     for dom in block_domains:
         cmd.extend(["--block-domain", dom])
-    for port in block_ports:
-        if port.isdigit() and 1 <= int(port) <= 65535:
-            cmd.extend(["--block-port", port])
+    for port in validated_ports:
+        cmd.extend(["--block-port", port])
 
-    proc = subprocess.run(cmd, cwd=BASE_DIR, capture_output=True, text=True, timeout=60)
+    try:
+        proc = subprocess.run(cmd, cwd=BASE_DIR, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return jsonify({"error": "DPI Engine timed out while analyzing the PCAP file."}), 504
+
     if proc.returncode != 0:
         return jsonify({
-            "error": "DPI Engine execution failed.",
+            "error": "DPI Engine failed to process the capture.",
             "stdout": proc.stdout,
             "stderr": proc.stderr,
-        }), 400
+        }), 500
 
     if not os.path.isfile(json_path):
         return jsonify({"error": "JSON report was not generated.", "stdout": proc.stdout}), 500
@@ -248,26 +271,28 @@ def api_analyze():
 
     packets: List[Dict[str, Any]] = []
     if os.path.isfile(PACKET_ANALYZER_BIN):
-        pa_proc = subprocess.run(
-            [PACKET_ANALYZER_BIN, input_path, "250"],
-            cwd=BASE_DIR,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if pa_proc.returncode == 0:
-            packets = parse_packet_inspector_output(pa_proc.stdout)
+        try:
+            pa_proc = subprocess.run(
+                [PACKET_ANALYZER_BIN, input_path, "250"],
+                cwd=BASE_DIR,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if pa_proc.returncode == 0:
+                packets = parse_packet_inspector_output(pa_proc.stdout)
+        except subprocess.TimeoutExpired:
+            pass
 
     display_cmd = [os.path.basename(DPI_ENGINE_BIN), input_filename, "filtered.pcap", "--lbs", str(lbs), "--fps", str(fps)]
-    for ip in block_ips:
+    for ip in validated_ips:
         display_cmd.extend(["--block-ip", ip])
     for app_name in block_apps:
         display_cmd.extend(["--block-app", app_name])
     for dom in block_domains:
         display_cmd.extend(["--block-domain", dom])
-    for port in block_ports:
-        if port.isdigit() and 1 <= int(port) <= 65535:
-            display_cmd.extend(["--block-port", port])
+    for port in validated_ports:
+        display_cmd.extend(["--block-port", port])
 
     return jsonify({
         "run_id": run_id,

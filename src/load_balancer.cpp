@@ -69,10 +69,10 @@ void LoadBalancer::run() {
 }
 
 int LoadBalancer::selectFP(const FiveTuple& tuple) {
-    // Hash the five-tuple and map to one of our FPs
+    // Hash the five-tuple using high bits so selection is independent of LB index
     FiveTupleHash hasher;
     size_t hash = hasher(tuple);
-    return hash % num_fps_;
+    return static_cast<int>((hash >> 16) % num_fps_);
 }
 
 LoadBalancer::LBStats LoadBalancer::getStats() const {

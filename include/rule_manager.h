@@ -145,6 +145,9 @@ private:
     
     // Helper: Check if domain matches pattern (supports wildcards)
     static bool domainMatchesPattern(const std::string& domain, const std::string& pattern);
+    
+    // Helper: Lowercase ASCII string
+    static std::string toLower(const std::string& s);
 };
 
 } // namespace DPI

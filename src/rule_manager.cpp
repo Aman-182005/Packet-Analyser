@@ -12,30 +12,19 @@ namespace DPI {
 
 uint32_t RuleManager::parseIP(const std::string& ip) {
     uint32_t result = 0;
-    int octet = 0;
-    int shift = 0;
-    
-    for (char c : ip) {
-        if (c == '.') {
-            result |= (octet << shift);
-            shift += 8;
-            octet = 0;
-        } else if (c >= '0' && c <= '9') {
-            octet = octet * 10 + (c - '0');
-        }
-    }
-    result |= (octet << shift);
-    
+    parseIPv4(ip, result);
     return result;
 }
 
 std::string RuleManager::ipToString(uint32_t ip) {
-    std::ostringstream ss;
-    ss << ((ip >> 0) & 0xFF) << "."
-       << ((ip >> 8) & 0xFF) << "."
-       << ((ip >> 16) & 0xFF) << "."
-       << ((ip >> 24) & 0xFF);
-    return ss.str();
+    return ipv4ToString(ip);
+}
+
+std::string RuleManager::toLower(const std::string& s) {
+    std::string out = s;
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
 }
 
 void RuleManager::blockIP(uint32_t ip) {
@@ -45,7 +34,12 @@ void RuleManager::blockIP(uint32_t ip) {
 }
 
 void RuleManager::blockIP(const std::string& ip) {
-    blockIP(parseIP(ip));
+    uint32_t parsed = 0;
+    if (!parseIPv4(ip, parsed)) {
+        std::cerr << "[RuleManager] Invalid IPv4 address ignored: " << ip << std::endl;
+        return;
+    }
+    blockIP(parsed);
 }
 
 void RuleManager::unblockIP(uint32_t ip) {
@@ -55,7 +49,12 @@ void RuleManager::unblockIP(uint32_t ip) {
 }
 
 void RuleManager::unblockIP(const std::string& ip) {
-    unblockIP(parseIP(ip));
+    uint32_t parsed = 0;
+    if (!parseIPv4(ip, parsed)) {
+        std::cerr << "[RuleManager] Invalid IPv4 address ignored: " << ip << std::endl;
+        return;
+    }
+    unblockIP(parsed);
 }
 
 bool RuleManager::isIPBlocked(uint32_t ip) const {
@@ -103,71 +102,99 @@ std::vector<AppType> RuleManager::getBlockedApps() const {
 // ============================================================================
 
 void RuleManager::blockDomain(const std::string& domain) {
+    std::string lower_domain = toLower(domain);
+    if (lower_domain.empty()) return;
+
     std::lock_guard<std::mutex> lock(domain_mutex_);
     
-    if (domain.find('*') != std::string::npos) {
-        domain_patterns_.push_back(domain);
+    if (lower_domain.find('*') != std::string::npos) {
+        if (std::find(domain_patterns_.begin(), domain_patterns_.end(), lower_domain) == domain_patterns_.end()) {
+            domain_patterns_.push_back(lower_domain);
+        }
     } else {
-        blocked_domains_.insert(domain);
+        blocked_domains_.insert(lower_domain);
     }
     
-    std::cout << "[RuleManager] Blocked domain: " << domain << std::endl;
+    std::cout << "[RuleManager] Blocked domain: " << lower_domain << std::endl;
 }
 
 void RuleManager::unblockDomain(const std::string& domain) {
+    std::string lower_domain = toLower(domain);
     std::lock_guard<std::mutex> lock(domain_mutex_);
     
-    if (domain.find('*') != std::string::npos) {
-        auto it = std::find(domain_patterns_.begin(), domain_patterns_.end(), domain);
+    if (lower_domain.find('*') != std::string::npos) {
+        auto it = std::find(domain_patterns_.begin(), domain_patterns_.end(), lower_domain);
         if (it != domain_patterns_.end()) {
             domain_patterns_.erase(it);
         }
     } else {
-        blocked_domains_.erase(domain);
+        blocked_domains_.erase(lower_domain);
     }
     
-    std::cout << "[RuleManager] Unblocked domain: " << domain << std::endl;
+    std::cout << "[RuleManager] Unblocked domain: " << lower_domain << std::endl;
 }
 
 bool RuleManager::domainMatchesPattern(const std::string& domain, const std::string& pattern) {
-    // Handle *.example.com pattern
+    // Handle *.example.com pattern (matches sub.example.com and bare example.com)
     if (pattern.size() >= 2 && pattern[0] == '*' && pattern[1] == '.') {
         std::string suffix = pattern.substr(1);  // .example.com
-        
-        // Check if domain ends with the pattern
         if (domain.size() >= suffix.size() &&
             domain.compare(domain.size() - suffix.size(), suffix.size(), suffix) == 0) {
             return true;
         }
-        
-        // Also match the bare domain (example.com matches *.example.com)
         if (domain == pattern.substr(2)) {
+            return true;
+        }
+        return false;
+    }
+    
+    // General wildcard '*' glob matching
+    size_t di = 0, pi = 0, star = std::string::npos, match = 0;
+    while (di < domain.size()) {
+        if (pi < pattern.size() && pattern[pi] == domain[di]) {
+            di++;
+            pi++;
+        } else if (pi < pattern.size() && pattern[pi] == '*') {
+            star = pi++;
+            match = di;
+        } else if (star != std::string::npos) {
+            pi = star + 1;
+            di = ++match;
+        } else {
+            return false;
+        }
+    }
+    while (pi < pattern.size() && pattern[pi] == '*') pi++;
+    return pi == pattern.size();
+}
+
+bool RuleManager::isDomainBlocked(const std::string& domain) const {
+    if (domain.empty()) return false;
+    std::string lower_domain = toLower(domain);
+
+    std::lock_guard<std::mutex> lock(domain_mutex_);
+    
+    // Exact match (case-insensitive)
+    if (blocked_domains_.count(lower_domain) > 0) {
+        return true;
+    }
+    
+    // Match subdomains for domain rules (e.g. "facebook.com" matches "www.facebook.com")
+    // and label matches for single-keyword rules (e.g. "facebook" matches "www.facebook.com")
+    for (const auto& blocked : blocked_domains_) {
+        if (blocked.find('.') != std::string::npos) {
+            if (lower_domain.size() > blocked.size() + 1 &&
+                lower_domain.compare(lower_domain.size() - blocked.size() - 1, blocked.size() + 1, "." + blocked) == 0) {
+                return true;
+            }
+        } else if (lower_domain.find(blocked) != std::string::npos) {
             return true;
         }
     }
     
-    return false;
-}
-
-bool RuleManager::isDomainBlocked(const std::string& domain) const {
-    std::lock_guard<std::mutex> lock(domain_mutex_);
-    
-    // Check exact match
-    if (blocked_domains_.count(domain) > 0) {
-        return true;
-    }
-    
-    // Check patterns
-    std::string lower_domain = domain;
-    std::transform(lower_domain.begin(), lower_domain.end(), lower_domain.begin(),
-                   [](unsigned char c) { return std::tolower(c); });
-    
+    // Wildcard patterns (already stored lowercase)
     for (const auto& pattern : domain_patterns_) {
-        std::string lower_pattern = pattern;
-        std::transform(lower_pattern.begin(), lower_pattern.end(), lower_pattern.begin(),
-                       [](unsigned char c) { return std::tolower(c); });
-        
-        if (domainMatchesPattern(lower_domain, lower_pattern)) {
+        if (domainMatchesPattern(lower_domain, pattern)) {
             return true;
         }
     }

@@ -34,22 +34,43 @@ struct FiveTuple {
         return {dst_ip, src_ip, dst_port, src_port, protocol};
     }
     
+    // Canonical symmetric key so both directions of a flow share the same hash & bucket
+    FiveTuple canonical() const {
+        if (src_ip < dst_ip || (src_ip == dst_ip && src_port <= dst_port)) {
+            return *this;
+        }
+        return reverse();
+    }
+    
     std::string toString() const;
 };
 
-// Hash function for FiveTuple (used for load balancing)
+// Hash function for FiveTuple (symmetric across both flow directions)
 struct FiveTupleHash {
     size_t operator()(const FiveTuple& tuple) const {
-        // Simple but effective hash combining all fields
+        FiveTuple c = tuple.canonical();
         size_t h = 0;
-        h ^= std::hash<uint32_t>{}(tuple.src_ip) + 0x9e3779b9 + (h << 6) + (h >> 2);
-        h ^= std::hash<uint32_t>{}(tuple.dst_ip) + 0x9e3779b9 + (h << 6) + (h >> 2);
-        h ^= std::hash<uint16_t>{}(tuple.src_port) + 0x9e3779b9 + (h << 6) + (h >> 2);
-        h ^= std::hash<uint16_t>{}(tuple.dst_port) + 0x9e3779b9 + (h << 6) + (h >> 2);
-        h ^= std::hash<uint8_t>{}(tuple.protocol) + 0x9e3779b9 + (h << 6) + (h >> 2);
+        auto mix = [&h](size_t v) {
+            h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        };
+        mix(std::hash<uint32_t>{}(c.src_ip));
+        mix(std::hash<uint32_t>{}(c.dst_ip));
+        mix(std::hash<uint16_t>{}(c.src_port));
+        mix(std::hash<uint16_t>{}(c.dst_port));
+        mix(std::hash<uint8_t>{}(c.protocol));
+        // Final avalanche so both low and high bits are well-distributed
+        h ^= (h >> 30);
+        h *= 0xbf58476d1ce4e5b9ULL;
+        h ^= (h >> 27);
+        h *= 0x94d049bb133111ebULL;
+        h ^= (h >> 31);
         return h;
     }
 };
+
+// Strict IPv4 parsing and formatting helpers (first octet in lowest byte)
+bool parseIPv4(const std::string& ip, uint32_t& out);
+std::string ipv4ToString(uint32_t ip);
 
 // ============================================================================
 // Application Classification

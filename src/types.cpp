@@ -6,24 +6,51 @@
 
 namespace DPI {
 
+bool parseIPv4(const std::string& ip, uint32_t& out) {
+    if (ip.empty()) return false;
+
+    uint32_t result = 0;
+    int octet = 0;
+    int digits = 0;
+    int octet_index = 0;
+
+    for (char c : ip) {
+        if (c == '.') {
+            if (digits == 0 || octet_index >= 3) return false;
+            result |= (static_cast<uint32_t>(octet) << (octet_index * 8));
+            octet_index++;
+            octet = 0;
+            digits = 0;
+        } else if (c >= '0' && c <= '9') {
+            octet = octet * 10 + (c - '0');
+            digits++;
+            if (digits > 3 || octet > 255) return false;
+        } else {
+            return false;
+        }
+    }
+
+    if (digits == 0 || octet_index != 3) return false;
+    result |= (static_cast<uint32_t>(octet) << 24);
+    out = result;
+    return true;
+}
+
+std::string ipv4ToString(uint32_t ip) {
+    std::ostringstream ss;
+    ss << ((ip >> 0) & 0xFF) << "."
+       << ((ip >> 8) & 0xFF) << "."
+       << ((ip >> 16) & 0xFF) << "."
+       << ((ip >> 24) & 0xFF);
+    return ss.str();
+}
+
 std::string FiveTuple::toString() const {
     std::ostringstream ss;
-    
-    // Format IP addresses
-    auto formatIP = [](uint32_t ip) {
-        std::ostringstream s;
-        s << ((ip >> 0) & 0xFF) << "."
-          << ((ip >> 8) & 0xFF) << "."
-          << ((ip >> 16) & 0xFF) << "."
-          << ((ip >> 24) & 0xFF);
-        return s.str();
-    };
-    
-    ss << formatIP(src_ip) << ":" << src_port
+    ss << ipv4ToString(src_ip) << ":" << src_port
        << " -> "
-       << formatIP(dst_ip) << ":" << dst_port
+       << ipv4ToString(dst_ip) << ":" << dst_port
        << " (" << (protocol == 6 ? "TCP" : protocol == 17 ? "UDP" : "?") << ")";
-    
     return ss.str();
 }
 
